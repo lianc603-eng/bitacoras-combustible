@@ -16,10 +16,7 @@ RUTAS_PLANTILLA_LOCAL = [
 ]
 plantilla_detectada = next((r for r in RUTAS_PLANTILLA_LOCAL if os.path.exists(r)), None)
 
-# --- CATÁLOGO DE VEHÍCULOS ---
-# Placas vigentes 2026 (sin guiones). Fuente: hoja VEHICULOS OFICIALES col J.
-# Activas: se excluyen 89GWU7 (sin cadena/ponchado), 90GWU7 (2.5 años en TUM),
-# 93GWU7 (no se usa) y el Nissan CN2632B (no funciona).
+# --- CATÁLOGO DE VEHÍCULOS (placas vigentes 2026, sin guiones) ---
 PLACAS_ACTIVAS = {
     "85GWU7", "86GWU7", "86GWU8", "87GWU8",   # Desarrollo Urbano (4 motos)
     "DFT565C",                                  # Jetta Desarrollo Urbano
@@ -28,7 +25,6 @@ PLACAS_ACTIVAS = {
     "CN2633B",                                  # RAM (única camioneta)
 }
 
-# Placa vieja (2025 o anterior) -> placa 2026 normalizada
 MAPEO_PLACAS = {
     "85GWU7": "85GWU7", "41GMP6": "85GWU7",
     "86GWU7": "86GWU7", "42GMP6": "86GWU7",
@@ -47,18 +43,12 @@ MAPEO_PLACAS = {
     "CN2632B": "CN2632B", "CP4881A": "CN2632B",
 }
 
-# Marca/modelo por placa vigente (para UI y tope de carga)
 MARCAS_POR_PLACA = {
-    "85GWU7": "SUZUKI 113cc",
-    "86GWU7": "SUZUKI 113cc",
-    "86GWU8": "SUZUKI 113cc",
-    "87GWU8": "SUZUKI 2019",
-    "88GWU7": "HONDA CGL125",
-    "88GWU8": "SUZUKI 2019",
-    "89GWU8": "SUZUKI 2019",
-    "90GWU8": "HONDA 2022",
-    "91GWU7": "SUZUKI 2020",
-    "CN2633B": "RAM 701",
+    "85GWU7": "SUZUKI 113cc", "86GWU7": "SUZUKI 113cc",
+    "86GWU8": "SUZUKI 113cc", "87GWU8": "SUZUKI 2019",
+    "88GWU7": "HONDA CGL125", "88GWU8": "SUZUKI 2019",
+    "89GWU8": "SUZUKI 2019", "90GWU8": "HONDA 2022",
+    "91GWU7": "SUZUKI 2020", "CN2633B": "RAM 701",
     "DFT565C": "JETTA CLASICO",
 }
 
@@ -76,7 +66,6 @@ NOMBRES_DIAS = {
 
 # --- FUNCIONES AUXILIARES ---
 def normalizar_placa(p):
-    """Quita guiones/espacios, mayúsculas. 'CN-2633-B' -> 'CN2633B'."""
     if p is None:
         return ""
     return str(p).replace("-", "").replace(" ", "").upper().strip()
@@ -150,7 +139,6 @@ def extraer_vehiculos_pemex(wb):
     return df
 
 def extraer_info_bitacora(wb):
-    """Extrae la info del vehículo que ya tenga la plantilla (si la tiene)."""
     hoja = "BITACORA VEHICULOS" if "BITACORA VEHICULOS" in wb.sheetnames else wb.sheetnames[0]
     ws = wb[hoja]
     placa = ws["L9"].value or ws["C9"].value or ""
@@ -164,7 +152,6 @@ def extraer_info_bitacora(wb):
     }
 
 def build_df_bitacora(placas_sel):
-    """Construye el DataFrame de vehículos para bitácora interna a partir de las placas seleccionadas."""
     rows = []
     for p in placas_sel:
         tipo = MARCAS_POR_PLACA.get(p, "VEHICULO")
@@ -199,7 +186,7 @@ def encontrar_filas_datos_pemex(ws):
     fila_fin = (fila_total - 1) if fila_total else fila_ini + 30
     return fila_ini, fila_fin
 
-# --- REPARTO Y BALANCEO ---
+# --- FUNCIONES DE REPARTO Y BALANCEO ---
 def repartir_bolsa_global(df, bolsa_total, tope_mensual_camioneta=260.0, tope_mensual_auto=200.0):
     df_res = df.copy()
     activos_mask = df_res["activo"] == True
@@ -300,6 +287,57 @@ def asignar_fechas_alternadas(fechas_disponibles, n_cargas):
         step = len(impares) / faltantes
         extra = [impares[min(int(round(i * step)), len(impares) - 1)] for i in range(faltantes)]
         return sorted(pares + extra)
+
+# --- FUNCIONES DE ESCRITURA ---
+def escribir_pemex(ws, datos, fechas, litros):
+    fila_ini, fila_fin = encontrar_filas_datos_pemex(ws)
+    if not fila_ini:
+        return False
+    n = min(len(fechas), len(litros), fila_fin - fila_ini + 1)
+    for i in range(n):
+        r = fila_ini + i
+        ws.cell(row=r, column=1).value = fechas[i].strftime("%Y-%m-%d")
+        ws.cell(row=r, column=5).value = round(float(litros[i]), 2)
+        ws.cell(row=r, column=5).number_format = '0.00'
+        ws.cell(row=r, column=7).value = "N/F"
+        ws.cell(row=r, column=4).value = datos.get("combustible", "MAGNA")
+    for r in range(fila_ini + n, fila_fin + 1):
+        ws.cell(row=r, column=1).value = None
+        ws.cell(row=r, column=5).value = None
+        ws.cell(row=r, column=7).value = None
+    return True
+
+def escribir_bitacora_interna(wb, datos, fechas, litros, fecha_entrega, destino, responsable, km_ini, rendimiento):
+    hoja = "BITACORA VEHICULOS" if "BITACORA VEHICULOS" in wb.sheetnames else wb.sheetnames[0]
+    ws = wb[hoja]
+    ws["B9"] = datos.get("placa", "")
+    ws["D9"] = datos.get("tipo", "")
+    ws["K9"] = datos.get("placa", "")
+    fila_ini, fila_fin = 13, 24
+    n = min(len(fechas), len(litros), fila_fin - fila_ini + 1)
+    precio = PRECIOS.get(datos.get("combustible", "MAGNA"), 23.99)
+    km = km_ini
+    for i in range(n):
+        r = fila_ini + i
+        ws.cell(row=r, column=2).value = fechas[i].strftime("%d/%m/%Y")
+        ws.cell(row=r, column=3).value = round(float(litros[i]), 2)
+        ws.cell(row=r, column=4).value = precio
+        ws.cell(row=r, column=5).value = round(litros[i] * precio, 2)
+        ws.cell(row=r, column=6).value = km
+        km_fin = km + round(litros[i] * rendimiento)
+        ws.cell(row=r, column=7).value = km_fin
+        ws.cell(row=r, column=8).value = rendimiento
+        ws.cell(row=r, column=9).value = responsable
+        km = km_fin
+    for r in range(fila_ini + n, fila_fin + 1):
+        for c in range(2, 10):
+            ws.cell(row=r, column=c).value = None
+    ws["D25"] = round(sum(litros[:n]), 2)
+    ws["E25"] = round(sum(litros[:n]) * precio, 2)
+    ws["B27"] = fecha_entrega
+    ws["B28"] = destino
+    ws["B29"] = f"Responsable: {responsable}"
+    return n > 0
 
 # --- BARRA LATERAL ---
 with st.sidebar:
@@ -436,7 +474,6 @@ with st.container(border=True):
     col_tot4.write("")
     if col_tot4.button("⚡ Distribuir", use_container_width=True):
         if tipo_bitacora == "BITACORA":
-            # Solo los seleccionados
             activos = st.session_state.df_vehiculos["placa"].isin(placas_sel)
             st.session_state.df_vehiculos["activo"] = activos
         st.session_state.df_vehiculos = repartir_bolsa_global(
@@ -480,4 +517,58 @@ preview = []
 for _, r in df_edit.iterrows():
     if not r.get("activo") or r["total_litros"] <= 0:
         continue
-    cargas = balance
+    cargas = balancear_litros(r["total_litros"], r["max_litros_carga"])
+    fechas_asignadas = asignar_fechas_alternadas(fechas_disponibles, len(cargas))
+    desglose_str = " | ".join([
+        f"{f.strftime('%d/%b')} ({NOMBRES_DIAS[f.weekday()][:3]}): {c:.2f}L"
+        for f, c in zip(fechas_asignadas, cargas)
+    ])
+    preview.append({
+        "Placa": r["placa"], "Tipo": r["tipo"],
+        "Cargas": len(cargas), "Total L": f"{sum(cargas):.2f}",
+        "Fechas y Litros Asignados": desglose_str,
+    })
+if preview:
+    st.dataframe(pd.DataFrame(preview), use_container_width=True, hide_index=True)
+else:
+    st.info("Escribe el total de litros arriba y presiona 'Distribuir', o edita la tabla.")
+
+# --- GENERACIÓN ---
+st.markdown("---")
+st.subheader("5. Descargar Formatos")
+if st.button("🚀 Generar Libro Excel"):
+    if wb_temp is None:
+        st.error("Sube una plantilla primero."); st.stop()
+
+    wb = (openpyxl.load_workbook(io.BytesIO(uploaded_file.getvalue()))
+          if uploaded_file else openpyxl.load_workbook(plantilla_detectada))
+    generados = 0
+
+    for _, row in df_edit.iterrows():
+        if not row.get("activo") or row["total_litros"] <= 0:
+            continue
+        cargas = balancear_litros(row["total_litros"], row["max_litros_carga"])
+        fechas_asignadas = asignar_fechas_alternadas(fechas_disponibles, len(cargas))
+
+        if tipo_bitacora == "PEMEX":
+            ws = wb[row["hoja"]]
+            if escribir_pemex(ws, row.to_dict(), fechas_asignadas, cargas):
+                generados += 1
+        else:
+            if escribir_bitacora_interna(
+                wb, row.to_dict(), fechas_asignadas, cargas,
+                fecha_entrega_txt, destino_txt, responsable_txt,
+                km_inicial, rendimiento
+            ):
+                generados += 1
+
+    if generados > 0:
+        buffer = io.BytesIO(); wb.save(buffer); buffer.seek(0)
+        nombre = "BITACORAS_PEMEX.xlsx" if tipo_bitacora == "PEMEX" else "BITACORAS_INTERNA.xlsx"
+        st.success(f"✅ {generados} hoja(s) generadas.")
+        st.download_button(
+            "📥 Descargar Excel", data=buffer, file_name=nombre,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+    else:
+        st.warning("No hay vehículos seleccionados o no pusiste litros totales.")
